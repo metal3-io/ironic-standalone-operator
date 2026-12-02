@@ -379,6 +379,11 @@ type TLS struct {
 	// +optional
 	CertificateName string `json:"certificateName,omitempty"`
 
+	// GenerateCertificate makes the operator generate a self-signed certificate when CertificateName is empty,
+	// set CertificateName to it and keep it renewed. Needs a fixed address; not supported with HighAvailability.
+	// +optional
+	GenerateCertificate *bool `json:"generateCertificate,omitempty"`
+
 	// TrustedCA is a reference to a ConfigMap or Secret containing the CA certificate(s)
 	// to use when validating TLS connections to image servers and other services.
 	// The resource should contain one or more CA certificates in PEM format.

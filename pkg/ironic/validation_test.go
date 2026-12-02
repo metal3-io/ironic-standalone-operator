@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	metal3api "github.com/metal3-io/ironic-standalone-operator/api/v1alpha1"
@@ -1542,6 +1543,20 @@ func TestValidateIronic(t *testing.T) {
 			},
 			ExpectedError: `overrides.tolerations[0]: tolerationSeconds is only valid with effect "NoExecute"`,
 		},
+		{
+			Scenario: "generated certificate",
+			Ironic: metal3api.IronicSpec{
+				Networking: metal3api.Networking{IPAddress: "2001:db8::2"},
+				TLS:        metal3api.TLS{GenerateCertificate: ptr.To(true)},
+			},
+		},
+		{
+			Scenario: "generated certificate without address",
+			Ironic: metal3api.IronicSpec{
+				TLS: metal3api.TLS{GenerateCertificate: ptr.To(true)},
+			},
+			ExpectedError: "tls.generateCertificate requires networking.ipAddress",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1984,4 +1999,65 @@ func TestValidateIronicPrometheusExporterFeatureGate(t *testing.T) {
 		}, nil)
 		assert.NoError(t, err)
 	})
+}
+
+func TestValidationWarnings(t *testing.T) {
+	testCases := []struct {
+		Scenario string
+		TLS      metal3api.TLS
+		Warning  bool
+	}{
+		{Scenario: "no TLS", Warning: true},
+		{Scenario: "TLS disabled", TLS: metal3api.TLS{GenerateCertificate: ptr.To(false)}},
+		{Scenario: "TLS generated", TLS: metal3api.TLS{GenerateCertificate: ptr.To(true)}},
+		{Scenario: "user certificate", TLS: metal3api.TLS{CertificateName: "user-tls"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Scenario, func(t *testing.T) {
+			warnings := ValidationWarnings(&metal3api.IronicSpec{TLS: tc.TLS})
+			if tc.Warning {
+				assert.Equal(t, []string{"TLS will be enabled by default in a future release; set tls.generateCertificate to true to enable it now, or to false to keep plain HTTP"}, warnings)
+			} else {
+				assert.Empty(t, warnings)
+			}
+		})
+	}
+}
+
+func TestValidateIronicGeneratedCertificateWithHA(t *testing.T) {
+	require.NoError(t, metal3api.CurrentFeatureGate.SetFromMap(map[string]bool{string(metal3api.FeatureHighAvailability): true}))
+	t.Cleanup(func() {
+		require.NoError(t, metal3api.CurrentFeatureGate.SetFromMap(map[string]bool{string(metal3api.FeatureHighAvailability): false}))
+	})
+
+	spec := metal3api.IronicSpec{
+		HighAvailability: true,
+		Database:         &metal3api.Database{CredentialsName: "test", Host: "example.com", Name: "ironic"},
+		TLS:              metal3api.TLS{GenerateCertificate: ptr.To(true)},
+	}
+	require.ErrorContains(t, ValidateIronic(&spec, nil), "tls.generateCertificate is not supported with highAvailability")
+
+	spec.TLS.CertificateName = "user-tls"
+	require.NoError(t, ValidateIronic(&spec, nil))
+}
+
+func TestCheckGeneratedCAUse(t *testing.T) {
+	generatedLabels := map[string]string{LabelGeneratedCertificate: "true"}
+	userSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "user"},
+		Data:       map[string][]byte{"ca.key": []byte("key")},
+	}
+	serverSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-tls", Labels: generatedLabels},
+		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key"), "ca.crt": []byte("cert")},
+	}
+	caSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-tls-ca", Labels: generatedLabels},
+		Data:       map[string][]byte{"ca.crt": []byte("cert"), "ca.key": []byte("key")},
+	}
+
+	require.NoError(t, CheckGeneratedCAUse(nil, userSecret, serverSecret))
+	require.EqualError(t, CheckGeneratedCAUse(serverSecret, caSecret),
+		"secret test-tls-ca contains the private key of a generated CA, use ca.crt from secret test-tls instead")
 }

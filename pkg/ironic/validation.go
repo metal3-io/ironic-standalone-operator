@@ -458,6 +458,12 @@ func ValidateIronic(ironic *metal3api.IronicSpec, old *metal3api.IronicSpec) err
 		return err
 	}
 
+	if ShouldGenerateCertificate(&ironic.TLS) {
+		if err := CheckCertificateGeneration(ironic); err != nil {
+			return err
+		}
+	}
+
 	if ironic.Version != "" {
 		if err := metal3api.ValidateVersion(ironic.Version); err != nil {
 			return err
@@ -580,6 +586,13 @@ func validateCASettings(tls *metal3api.TLS) error {
 	return nil
 }
 
+func ValidationWarnings(ironic *metal3api.IronicSpec) []string {
+	if ironic.TLS.CertificateName == "" && ironic.TLS.GenerateCertificate == nil {
+		return []string{"TLS will be enabled by default in a future release; set tls.generateCertificate to true to enable it now, or to false to keep plain HTTP"}
+	}
+	return nil
+}
+
 // Validate all resources before using them. This method is a superset of
 // ValidateIronic with validations that require access to linked resources.
 func (resources *Resources) Validate() error {
@@ -594,6 +607,17 @@ func (resources *Resources) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+// CheckGeneratedCAUse rejects a generated CA secret, so its private key is never mounted.
+func CheckGeneratedCAUse(secrets ...*corev1.Secret) error {
+	for _, secret := range secrets {
+		if secret != nil && secret.Labels[LabelGeneratedCertificate] != "" && len(secret.Data[caKeyKey]) > 0 {
+			return fmt.Errorf("secret %s contains the private key of a generated CA, use ca.crt from secret %s instead",
+				secret.Name, strings.TrimSuffix(secret.Name, "-ca"))
+		}
+	}
 	return nil
 }
 

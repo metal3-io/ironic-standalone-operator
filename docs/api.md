@@ -12399,6 +12399,17 @@ which may be required for hardware that cannot accept HTTPS links.<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>generateCertificate</b></td>
+        <td>boolean</td>
+        <td>
+          GenerateCertificate makes the operator create a self-signed CA and certificate when CertificateName
+is empty, set CertificateName to the generated secret (the Ironic name plus -tls), and renew it while it is used.
+Requires a fixed address and is not supported with HighAvailability.
+To disable it again, set it to false and clear CertificateName.
+If unset, TLS stays disabled with a warning; it will be enabled by default in a future release.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>insecureRPC</b></td>
         <td>boolean</td>
         <td>
