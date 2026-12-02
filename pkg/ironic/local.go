@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -177,6 +178,26 @@ func fixContainerForLocal(container corev1.Container) corev1.Container {
 // GenerateLocalManifests creates Kubernetes manifests for local deployment.
 func GenerateLocalManifests(cctx ControllerContext, resources *Resources) ([]runtime.Object, error) {
 	if err := checkAndUpdateIronicForLocal(&resources.Ironic.Spec); err != nil {
+		return nil, err
+	}
+
+	for _, warning := range ValidationWarnings(&resources.Ironic.Spec) {
+		cctx.Logger.Info("WARNING: " + warning)
+	}
+
+	if ShouldGenerateCertificate(&resources.Ironic.Spec.TLS) {
+		if err := CheckCertificateGeneration(&resources.Ironic.Spec); err != nil {
+			return nil, err
+		}
+		tlsSecret, err := GenerateLocalCertificate(resources.Ironic, time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate TLS certificate: %w", err)
+		}
+		resources.Ironic.Spec.TLS.CertificateName = tlsSecret.Name
+		resources.TLSSecret = tlsSecret
+	}
+
+	if err := CheckGeneratedCAUse(resources.TLSSecret, resources.BMCCASecret, resources.TrustedCASecret); err != nil {
 		return nil, err
 	}
 

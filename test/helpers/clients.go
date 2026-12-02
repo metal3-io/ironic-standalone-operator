@@ -46,6 +46,18 @@ func NewHTTPClient() http.Client {
 	return httpClient
 }
 
+func NewHTTPClientWithCA(caPEM []byte, serverName string) http.Client {
+	certPool := x509.NewCertPool()
+	Expect(certPool.AppendCertsFromPEM(caPEM)).To(BeTrue())
+
+	tlsConfig := &tls.Config{
+		RootCAs:    certPool,
+		ServerName: serverName,
+		MinVersion: tls.VersionTLS13,
+	}
+	return http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}}
+}
+
 func GetStatusCode(ctx context.Context, httpClient *http.Client, url string) int {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, http.NoBody)
 	Expect(err).NotTo(HaveOccurred())

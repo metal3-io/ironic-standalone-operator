@@ -571,6 +571,11 @@ func (in *TLS) DeepCopyInto(out *TLS) {
 		*out = new(ResourceReference)
 		**out = **in
 	}
+	if in.GenerateCertificate != nil {
+		in, out := &in.GenerateCertificate, &out.GenerateCertificate
+		*out = new(bool)
+		**out = **in
+	}
 	if in.TrustedCA != nil {
 		in, out := &in.TrustedCA, &out.TrustedCA
 		*out = new(ResourceReferenceWithKey)
