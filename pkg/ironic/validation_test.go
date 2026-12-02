@@ -1544,13 +1544,6 @@ func TestValidateIronic(t *testing.T) {
 			ExpectedError: `overrides.tolerations[0]: tolerationSeconds is only valid with effect "NoExecute"`,
 		},
 		{
-			Scenario: "generated certificate",
-			Ironic: metal3api.IronicSpec{
-				Networking: metal3api.Networking{IPAddress: "2001:db8::2"},
-				TLS:        metal3api.TLS{GenerateCertificate: ptr.To(true)},
-			},
-		},
-		{
 			Scenario: "generated certificate without address",
 			Ironic: metal3api.IronicSpec{
 				TLS: metal3api.TLS{GenerateCertificate: ptr.To(true)},

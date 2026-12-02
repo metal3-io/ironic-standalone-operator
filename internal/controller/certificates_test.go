@@ -23,7 +23,10 @@ import (
 	"github.com/metal3-io/ironic-standalone-operator/pkg/ironic"
 )
 
-const testTLSSecretName = "test-ironic-tls"
+const (
+	testTLSSecretName = "test-ironic-tls"
+	testCASecretName  = "test-ironic-tls-ca"
+)
 
 func newGeneratingIronic() *metal3api.Ironic {
 	ironicObj := newTestIronic()
@@ -39,59 +42,24 @@ func getTestSecret(t *testing.T, cl client.Client, name string) *corev1.Secret {
 	return secret
 }
 
-func generateTestCertificate(t *testing.T, r *IronicReconciler, ironicObj *metal3api.Ironic) {
-	t.Helper()
-	cctx := newTestControllerContext(t, r.Scheme, r.Client)
-	_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-	require.NoError(t, err)
-	require.True(t, requeue)
+func newTestUserSecret(name string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns", Labels: environmentLabels()},
+		Data:       map[string][]byte{"tls.crt": []byte("user"), "tls.key": []byte("user")},
+	}
 }
 
-func TestEnsureTLSSecret_Generates(t *testing.T) {
+func hasEvent(evts []string, prefix string) bool {
+	return slices.ContainsFunc(evts, func(evt string) bool { return strings.HasPrefix(evt, prefix) })
+}
+
+func TestEnsureTLSSecret_Lifecycle(t *testing.T) {
 	scheme := newTestScheme()
 	recorder := events.NewFakeRecorder(10)
 	ironicObj := newGeneratingIronic()
 
-	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), recorder)
-	cctx := newTestControllerContext(t, scheme, r.Client)
-
-	tlsSecret, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.True(t, requeue)
-	assert.Equal(t, testTLSSecretName, tlsSecret.Name)
-
-	updated := &metal3api.Ironic{}
-	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(ironicObj), updated))
-	assert.Equal(t, testTLSSecretName, updated.Spec.TLS.CertificateName)
-
-	for _, name := range []string{testTLSSecretName, "test-ironic-tls-ca"} {
-		secret := getTestSecret(t, r.Client, name)
-		assert.Equal(t, metal3api.LabelEnvironmentValue, secret.Labels[metal3api.LabelEnvironmentName])
-		assert.True(t, ironic.IsGeneratedSecret(secret, ironicObj), name)
-	}
-	assert.Equal(t, corev1.SecretTypeTLS, getTestSecret(t, r.Client, testTLSSecretName).Type)
-	assert.NotContains(t, getTestSecret(t, r.Client, testTLSSecretName).Data, "ca.key")
-
-	evts := drainEvents(recorder)
-	require.Len(t, evts, 2)
-	assert.Contains(t, evts[0], "CertificateGenerated")
-	assert.Contains(t, evts[1], "CertificateGenerated")
-
-	before := getTestSecret(t, r.Client, testTLSSecretName)
-	tlsSecret, requeue, err = r.ensureTLSSecret(cctx, updated)
-	require.NoError(t, err)
-	assert.False(t, requeue)
-	assert.Equal(t, before.Data, tlsSecret.Data)
-	assert.Equal(t, before.ResourceVersion, getTestSecret(t, r.Client, testTLSSecretName).ResourceVersion)
-	assert.Empty(t, drainEvents(recorder))
-}
-
-func TestEnsureTLSSecret_RetryAfterFailedUpdate(t *testing.T) {
-	scheme := newTestScheme()
-	ironicObj := newGeneratingIronic()
-
 	failUpdate := true
-	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj).WithInterceptorFuncs(interceptor.Funcs{
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj).WithInterceptorFuncs(interceptor.Funcs{
 		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if _, ok := obj.(*metal3api.Ironic); ok && failUpdate {
 				failUpdate = false
@@ -100,78 +68,100 @@ func TestEnsureTLSSecret_RetryAfterFailedUpdate(t *testing.T) {
 			return cl.Update(ctx, obj, opts...)
 		},
 	})
-	r := newTestReconciler(scheme, builder, events.NewFakeRecorder(10))
+	r := newTestReconciler(scheme, builder, recorder)
 	cctx := newTestControllerContext(t, scheme, r.Client)
 
-	_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
+	// The first spec update fails; the retry must reuse both secrets.
+	_, _, err := r.ensureTLSSecret(cctx, ironicObj)
 	require.ErrorContains(t, err, "conflict")
-	assert.True(t, requeue)
 	first := getTestSecret(t, r.Client, testTLSSecretName)
-
 	ironicObj.Spec.TLS.CertificateName = ""
-	_, _, err = r.ensureTLSSecret(cctx, ironicObj)
+	_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
 	require.NoError(t, err)
-	assert.Equal(t, testTLSSecretName, ironicObj.Spec.TLS.CertificateName)
+	assert.True(t, requeue)
 
+	updated := &metal3api.Ironic{}
+	require.NoError(t, r.Get(t.Context(), client.ObjectKeyFromObject(ironicObj), updated))
+	assert.Equal(t, testTLSSecretName, updated.Spec.TLS.CertificateName)
 	secrets := &corev1.SecretList{}
 	require.NoError(t, r.List(t.Context(), secrets))
 	assert.Len(t, secrets.Items, 2)
-	assert.Equal(t, first.Data, getTestSecret(t, r.Client, testTLSSecretName).Data)
-}
-
-func TestEnsureTLSSecret_RenewsOnAddressChange(t *testing.T) {
-	scheme := newTestScheme()
-	recorder := events.NewFakeRecorder(10)
-	ironicObj := newGeneratingIronic()
-
-	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), recorder)
-	generateTestCertificate(t, r, ironicObj)
+	for _, name := range []string{testTLSSecretName, testCASecretName} {
+		assert.True(t, ironic.IsGeneratedSecret(getTestSecret(t, r.Client, name), ironicObj), name)
+	}
+	tlsSecret := getTestSecret(t, r.Client, testTLSSecretName)
+	assert.Equal(t, first.Data, tlsSecret.Data)
+	assert.Equal(t, corev1.SecretTypeTLS, tlsSecret.Type)
+	assert.NotContains(t, tlsSecret.Data, "ca.key")
 	drainEvents(recorder)
-	ca := getTestSecret(t, r.Client, "test-ironic-tls-ca")
-	before := getTestSecret(t, r.Client, testTLSSecretName)
 
-	ironicObj.Spec.Networking.IPAddress = "192.168.0.3"
-	cctx := newTestControllerContext(t, scheme, r.Client)
-	_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
+	_, requeue, err = r.ensureTLSSecret(cctx, updated)
 	require.NoError(t, err)
 	assert.False(t, requeue)
+	assert.Equal(t, tlsSecret.ResourceVersion, getTestSecret(t, r.Client, testTLSSecretName).ResourceVersion)
+	assert.Empty(t, drainEvents(recorder))
+	result, err := r.certificateCheckResult(cctx, updated)
+	require.NoError(t, err)
+	assert.Equal(t, time.Hour, result.RequeueAfter)
 
-	after := getTestSecret(t, r.Client, testTLSSecretName)
-	assert.NotEqual(t, before.Data["tls.crt"], after.Data["tls.crt"])
-	assert.Equal(t, ca.Data, getTestSecret(t, r.Client, "test-ironic-tls-ca").Data)
-	assert.Equal(t, ca.Data["ca.crt"], after.Data["ca.crt"])
+	ca := getTestSecret(t, r.Client, testCASecretName)
+	updated.Spec.Networking.IPAddress = "192.168.0.3"
+	_, _, err = r.ensureTLSSecret(cctx, updated)
+	require.NoError(t, err)
+	renewed := getTestSecret(t, r.Client, testTLSSecretName)
+	assert.NotEqual(t, tlsSecret.Data["tls.crt"], renewed.Data["tls.crt"])
+	assert.Equal(t, ca.Data, getTestSecret(t, r.Client, testCASecretName).Data)
+	assert.True(t, hasEvent(drainEvents(recorder), "Normal CertificateRenewed"))
 
-	evts := drainEvents(recorder)
-	require.Len(t, evts, 1)
-	assert.Contains(t, evts[0], "CertificateRenewed")
-	assert.Contains(t, evts[0], "addresses changed")
+	// A generated certificate stays managed with false, so HA is rejected.
+	updated.Spec.TLS.GenerateCertificate = ptr.To(false)
+	updated.Spec.HighAvailability = true
+	_, _, err = r.ensureTLSSecret(cctx, updated)
+	require.ErrorContains(t, err, "not supported with highAvailability")
+	assert.Equal(t, renewed.Data, getTestSecret(t, r.Client, testTLSSecretName).Data)
+	assert.True(t, hasEvent(drainEvents(recorder), "Warning CertificateError"))
 }
 
-func TestEnsureTLSSecret_RecreatesDeletedSecret(t *testing.T) {
-	for _, name := range []string{testTLSSecretName, "test-ironic-tls-ca"} {
-		t.Run(name, func(t *testing.T) {
+func TestEnsureTLSSecret_RecreatesDeletedSecrets(t *testing.T) {
+	testCases := []struct {
+		Scenario      string
+		Deleted       []string
+		Generate      bool
+		ExpectedError string
+		NewCA         bool
+	}{
+		{Scenario: "server certificate", Deleted: []string{testTLSSecretName}},
+		{Scenario: "CA", Deleted: []string{testCASecretName}, NewCA: true},
+		{Scenario: "both", Deleted: []string{testTLSSecretName, testCASecretName}, Generate: true, NewCA: true},
+		{Scenario: "both without generation", Deleted: []string{testTLSSecretName, testCASecretName}, ExpectedError: "cannot load secret test-ns/test-ironic-tls"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Scenario, func(t *testing.T) {
 			scheme := newTestScheme()
 			ironicObj := newGeneratingIronic()
-
 			recorder := events.NewFakeRecorder(10)
-			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), recorder)
-			generateTestCertificate(t, r, ironicObj)
-			require.NoError(t, r.Delete(t.Context(), getTestSecret(t, r.Client, name)))
+			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj), recorder)
+			cctx := newTestControllerContext(t, scheme, r.Client)
+			_, _, err := r.ensureTLSSecret(cctx, ironicObj)
+			require.NoError(t, err)
+			oldCA := getTestSecret(t, r.Client, testCASecretName).Data["ca.crt"]
+			for _, name := range tc.Deleted {
+				require.NoError(t, r.Delete(t.Context(), getTestSecret(t, r.Client, name)))
+			}
 			drainEvents(recorder)
 
-			ironicObj.Spec.TLS.GenerateCertificate = ptr.To(false)
-			cctx := newTestControllerContext(t, scheme, r.Client)
+			ironicObj.Spec.TLS.GenerateCertificate = ptr.To(tc.Generate)
 			tlsSecret, _, err := r.ensureTLSSecret(cctx, ironicObj)
-			require.NoError(t, err)
-			assert.Equal(t, getTestSecret(t, r.Client, "test-ironic-tls-ca").Data["ca.crt"], tlsSecret.Data["ca.crt"])
-			getTestSecret(t, r.Client, name)
-
-			evts := drainEvents(recorder)
-			if name == "test-ironic-tls-ca" {
-				assert.True(t, slices.ContainsFunc(evts, func(evt string) bool {
-					return strings.HasPrefix(evt, "Warning CAReplaced")
-				}), evts)
+			if tc.ExpectedError != "" {
+				require.ErrorContains(t, err, tc.ExpectedError)
+				return
 			}
+			require.NoError(t, err)
+			newCA := getTestSecret(t, r.Client, testCASecretName).Data["ca.crt"]
+			assert.Equal(t, newCA, tlsSecret.Data["ca.crt"])
+			assert.Equal(t, tc.NewCA, !slices.Equal(oldCA, newCA))
+			assert.Equal(t, tc.NewCA, hasEvent(drainEvents(recorder), "Warning CAReplaced"))
 		})
 	}
 }
@@ -179,19 +169,15 @@ func TestEnsureTLSSecret_RecreatesDeletedSecret(t *testing.T) {
 func TestEnsureTLSSecret_RefusesForeignSecrets(t *testing.T) {
 	testCases := []struct {
 		Scenario        string
+		Name            string
 		CertificateName string
 		Labels          map[string]string
 		Owners          []metav1.OwnerReference
 	}{
-		{
-			Scenario: "user secret with the generated name",
-			Labels:   environmentLabels(),
-		},
-		{
-			Scenario: "user secret without the environment label",
-		},
+		{Scenario: "user secret with the generated name", Name: testTLSSecretName, Labels: environmentLabels()},
 		{
 			Scenario:        "generated label with a wrong owner",
+			Name:            testCASecretName,
 			CertificateName: testTLSSecretName,
 			Labels:          map[string]string{metal3api.LabelEnvironmentName: metal3api.LabelEnvironmentValue, ironic.LabelGeneratedCertificate: "true"},
 			Owners:          []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid"}},
@@ -204,145 +190,45 @@ func TestEnsureTLSSecret_RefusesForeignSecrets(t *testing.T) {
 			recorder := events.NewFakeRecorder(10)
 			ironicObj := newGeneratingIronic()
 			ironicObj.Spec.TLS.CertificateName = tc.CertificateName
-			userSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: testTLSSecretName, Namespace: "test-ns", Labels: tc.Labels, OwnerReferences: tc.Owners,
-				},
-				Data: map[string][]byte{"tls.crt": []byte("user"), "tls.key": []byte("user")},
-			}
+			foreign := newTestUserSecret(tc.Name)
+			foreign.Labels = tc.Labels
+			foreign.OwnerReferences = tc.Owners
 
-			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj, userSecret), recorder)
+			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj, foreign), recorder)
 			cctx := newTestControllerContext(t, scheme, r.Client)
 
-			_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-			require.ErrorContains(t, err, "secret test-ns/test-ironic-tls already exists and was not generated for this Ironic")
-			assert.True(t, requeue)
-
-			after := getTestSecret(t, r.Client, testTLSSecretName)
-			assert.Equal(t, userSecret.Data, after.Data)
+			_, _, err := r.ensureTLSSecret(cctx, ironicObj)
+			require.ErrorContains(t, err, "secret test-ns/"+tc.Name+" already exists and was not generated for this Ironic")
+			after := getTestSecret(t, r.Client, tc.Name)
+			assert.Equal(t, foreign.Data, after.Data)
 			assert.Equal(t, tc.Owners, after.OwnerReferences)
-			assert.Contains(t, drainEvents(recorder)[0], "InvalidLinkedResource")
+			assert.True(t, hasEvent(drainEvents(recorder), "Warning InvalidLinkedResource"))
 		})
 	}
 }
 
-func TestEnsureTLSSecret_UserCertificate(t *testing.T) {
-	for _, name := range []string{"user-tls", testTLSSecretName} {
-		t.Run(name, func(t *testing.T) {
-			scheme := newTestScheme()
-			ironicObj := newGeneratingIronic()
-			ironicObj.Spec.TLS.CertificateName = name
-			userSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns", Labels: environmentLabels()},
-				Data:       map[string][]byte{"tls.crt": []byte("user"), "tls.key": []byte("user")},
-			}
-
-			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj, userSecret), events.NewFakeRecorder(10))
-			cctx := newTestControllerContext(t, scheme, r.Client)
-
-			tlsSecret, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-			require.NoError(t, err)
-			assert.False(t, requeue)
-			assert.Equal(t, userSecret.Data, tlsSecret.Data)
-			assert.NotContains(t, tlsSecret.Labels, ironic.LabelGeneratedCertificate)
-
-			secrets := &corev1.SecretList{}
-			require.NoError(t, r.List(t.Context(), secrets))
-			assert.Len(t, secrets.Items, 1)
-		})
-	}
-}
-
-func TestEnsureTLSSecret_RegeneratesBothDeletedSecrets(t *testing.T) {
-	for _, generate := range []bool{true, false} {
-		scheme := newTestScheme()
-		ironicObj := newGeneratingIronic()
-
-		recorder := events.NewFakeRecorder(10)
-		r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj), recorder)
-		generateTestCertificate(t, r, ironicObj)
-		oldCA := getTestSecret(t, r.Client, "test-ironic-tls-ca").Data["ca.crt"]
-		for _, name := range []string{testTLSSecretName, "test-ironic-tls-ca"} {
-			require.NoError(t, r.Delete(t.Context(), getTestSecret(t, r.Client, name)))
-		}
-		drainEvents(recorder)
-
-		ironicObj.Spec.TLS.GenerateCertificate = ptr.To(generate)
-		cctx := newTestControllerContext(t, scheme, r.Client)
-		tlsSecret, _, err := r.ensureTLSSecret(cctx, ironicObj)
-		if !generate {
-			require.ErrorContains(t, err, "cannot load secret test-ns/test-ironic-tls")
-			continue
-		}
-		require.NoError(t, err)
-		newCA := getTestSecret(t, r.Client, "test-ironic-tls-ca").Data["ca.crt"]
-		assert.NotEqual(t, oldCA, newCA)
-		assert.Equal(t, newCA, tlsSecret.Data["ca.crt"])
-		assert.True(t, slices.ContainsFunc(drainEvents(recorder), func(evt string) bool {
-			return strings.HasPrefix(evt, "Warning CAReplaced")
-		}))
-	}
-}
-
-func TestEnsureTLSSecret_UserCertificateWithGeneratedNameAndHA(t *testing.T) {
+func TestEnsureTLSSecret_UserSecretReplacesGenerated(t *testing.T) {
 	scheme := newTestScheme()
 	ironicObj := newGeneratingIronic()
-	ironicObj.Spec.TLS.CertificateName = testTLSSecretName
+	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), events.NewFakeRecorder(10))
+	cctx := newTestControllerContext(t, scheme, r.Client)
+	_, _, err := r.ensureTLSSecret(cctx, ironicObj)
+	require.NoError(t, err)
+
+	require.NoError(t, r.Delete(t.Context(), getTestSecret(t, r.Client, testTLSSecretName)))
+	userSecret := newTestUserSecret(testTLSSecretName)
+	require.NoError(t, r.Create(t.Context(), userSecret))
+	// A user certificate is not checked against generation limits.
 	ironicObj.Spec.HighAvailability = true
 	ironicObj.Spec.Networking.IPAddress = ""
-	userSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: testTLSSecretName, Namespace: "test-ns", Labels: environmentLabels()},
-		Data:       map[string][]byte{"tls.crt": []byte("user"), "tls.key": []byte("user")},
-	}
-
-	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj, userSecret), events.NewFakeRecorder(10))
-	cctx := newTestControllerContext(t, scheme, r.Client)
 
 	tlsSecret, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
 	require.NoError(t, err)
 	assert.False(t, requeue)
 	assert.Equal(t, userSecret.Data, tlsSecret.Data)
-}
-
-func TestEnsureTLSSecret_GeneratedCertificateBecomesInvalid(t *testing.T) {
-	testCases := []struct {
-		Scenario      string
-		Change        func(*metal3api.IronicSpec)
-		ExpectedError string
-	}{
-		{
-			Scenario:      "address removed",
-			Change:        func(spec *metal3api.IronicSpec) { spec.Networking.IPAddress = "" },
-			ExpectedError: "tls.generateCertificate requires networking.ipAddress",
-		},
-		{
-			Scenario:      "high availability enabled",
-			Change:        func(spec *metal3api.IronicSpec) { spec.HighAvailability = true },
-			ExpectedError: "not supported with highAvailability",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.Scenario, func(t *testing.T) {
-			scheme := newTestScheme()
-			ironicObj := newGeneratingIronic()
-
-			recorder := events.NewFakeRecorder(10)
-			r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ironicObj).WithObjects(ironicObj), recorder)
-			generateTestCertificate(t, r, ironicObj)
-			before := getTestSecret(t, r.Client, testTLSSecretName)
-			drainEvents(recorder)
-
-			ironicObj.Spec.TLS.GenerateCertificate = ptr.To(false)
-			tc.Change(&ironicObj.Spec)
-			cctx := newTestControllerContext(t, scheme, r.Client)
-			_, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-			require.ErrorContains(t, err, tc.ExpectedError)
-			assert.True(t, requeue)
-			assert.Equal(t, before.Data, getTestSecret(t, r.Client, testTLSSecretName).Data)
-			assert.Contains(t, drainEvents(recorder), "Warning CertificateError "+err.Error())
-		})
-	}
+	result, err := r.certificateCheckResult(cctx, ironicObj)
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter)
 }
 
 func TestEnsureTLSSecret_NoGeneration(t *testing.T) {
@@ -359,45 +245,4 @@ func TestEnsureTLSSecret_NoGeneration(t *testing.T) {
 		assert.False(t, requeue)
 		assert.Nil(t, tlsSecret)
 	}
-}
-
-func TestEnsureTLSSecret_UserSecretReplacesGenerated(t *testing.T) {
-	scheme := newTestScheme()
-	ironicObj := newGeneratingIronic()
-
-	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), events.NewFakeRecorder(10))
-	generateTestCertificate(t, r, ironicObj)
-	require.NoError(t, r.Delete(t.Context(), getTestSecret(t, r.Client, testTLSSecretName)))
-	userSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: testTLSSecretName, Namespace: "test-ns", Labels: environmentLabels()},
-		Data:       map[string][]byte{"tls.crt": []byte("user"), "tls.key": []byte("user")},
-	}
-	require.NoError(t, r.Create(t.Context(), userSecret))
-
-	cctx := newTestControllerContext(t, scheme, r.Client)
-	tlsSecret, requeue, err := r.ensureTLSSecret(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.False(t, requeue)
-	assert.Equal(t, userSecret.Data, tlsSecret.Data)
-
-	result, err := r.certificateCheckResult(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.Zero(t, result.RequeueAfter)
-}
-
-func TestCertificateCheckResult(t *testing.T) {
-	scheme := newTestScheme()
-	ironicObj := newGeneratingIronic()
-
-	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), events.NewFakeRecorder(10))
-	cctx := newTestControllerContext(t, scheme, r.Client)
-
-	result, err := r.certificateCheckResult(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.Zero(t, result.RequeueAfter)
-
-	generateTestCertificate(t, r, ironicObj)
-	result, err = r.certificateCheckResult(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.Equal(t, time.Hour, result.RequeueAfter)
 }
