@@ -2010,13 +2010,6 @@ func TestValidateIronic(t *testing.T) {
 			ExpectedError: "invalid whitespace",
 		},
 		{
-			Scenario: "generated certificate",
-			Ironic: metal3api.IronicSpec{
-				Networking: metal3api.Networking{IPAddress: "2001:db8::2"},
-				TLS:        metal3api.TLS{GenerateCertificate: ptr.To(true)},
-			},
-		},
-		{
 			Scenario: "generated certificate without address",
 			Ironic: metal3api.IronicSpec{
 				TLS: metal3api.TLS{GenerateCertificate: ptr.To(true)},

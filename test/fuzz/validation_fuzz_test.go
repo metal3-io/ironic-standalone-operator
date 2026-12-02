@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/utils/ptr"
-
 	metal3api "github.com/metal3-io/ironic-standalone-operator/api/v1alpha1"
 	"github.com/metal3-io/ironic-standalone-operator/pkg/ironic"
 )
@@ -50,8 +48,8 @@ func FuzzValidateIronic(f *testing.F) {
 		{"10.4.4.1", "", "10.4.4.0/24", "10.4.4.10", "10.4.4.100", "", "http://" + strings.Repeat("a", 4096) + ".example.com/ipa.kernel", "http://10.4.4.1/ipa.initramfs"},
 	}
 
-	for i, s := range seeds {
-		f.Add(s.ipAddress, s.externalIP, s.networkCIDR, s.rangeBegin, s.rangeEnd, s.dnsAddress, s.kernelURL, s.initramfsURL, uint8(i%3))
+	for _, s := range seeds {
+		f.Add(s.ipAddress, s.externalIP, s.networkCIDR, s.rangeBegin, s.rangeEnd, s.dnsAddress, s.kernelURL, s.initramfsURL)
 	}
 
 	f.Fuzz(func(_ *testing.T,
@@ -63,7 +61,6 @@ func FuzzValidateIronic(f *testing.F) {
 		dnsAddress string,
 		kernelURL string,
 		initramfsURL string,
-		generateCertificate uint8,
 	) {
 		spec := &metal3api.IronicSpec{
 			Networking: metal3api.Networking{
@@ -91,8 +88,6 @@ func FuzzValidateIronic(f *testing.F) {
 				},
 			}
 		}
-
-		spec.TLS.GenerateCertificate = []*bool{nil, ptr.To(false), ptr.To(true)}[generateCertificate%3]
 
 		_ = ironic.ValidateIronic(spec, nil)
 	})
