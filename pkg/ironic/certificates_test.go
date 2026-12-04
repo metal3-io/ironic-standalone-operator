@@ -237,26 +237,3 @@ func TestUpdateServerCertificate(t *testing.T) {
 		})
 	}
 }
-
-func TestNextCertificateCheck(t *testing.T) {
-	now := time.Now()
-	ironic := newCertificateTestIronic(metal3api.Networking{IPAddress: "192.168.0.2"})
-	caSecret := newTestCA(t, ironic, now)
-	secret := NewGeneratedSecret(ironic, GeneratedTLSSecretName(ironic), corev1.SecretTypeTLS)
-	dnsNames, ips := CertificateSANs(ironic, "")
-	_, err := UpdateServerCertificate(secret, caSecret, dnsNames, ips, now)
-	require.NoError(t, err)
-	cert := parseServerCertificate(t, secret)
-	caCert, _, err := parseKeyPair(caSecret.Data[caCertKey], caSecret.Data[caKeyKey])
-	require.NoError(t, err)
-
-	assert.Equal(t, time.Hour, NextCertificateCheck(secret, caSecret, time.Hour, now))
-	leafDue := cert.NotAfter.Add(-certificateRenewal - 5*time.Minute)
-	assert.Equal(t, 5*time.Minute, NextCertificateCheck(secret, caSecret, time.Hour, leafDue))
-	caDue := caCert.NotAfter.Add(-certificateValidity - 10*time.Minute)
-	laterSecret := NewGeneratedSecret(ironic, GeneratedTLSSecretName(ironic), corev1.SecretTypeTLS)
-	_, err = UpdateServerCertificate(laterSecret, caSecret, dnsNames, ips, caDue)
-	require.NoError(t, err)
-	assert.Equal(t, 10*time.Minute, NextCertificateCheck(laterSecret, caSecret, time.Hour, caDue))
-	assert.Equal(t, time.Second, NextCertificateCheck(secret, caSecret, time.Hour, cert.NotAfter))
-}

@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	metal3api "github.com/metal3-io/ironic-standalone-operator/api/v1alpha1"
 )
@@ -458,7 +459,7 @@ func ValidateIronic(ironic *metal3api.IronicSpec, old *metal3api.IronicSpec) err
 		return err
 	}
 
-	if ShouldGenerateCertificate(&ironic.TLS) {
+	if ptr.Deref(ironic.TLS.GenerateCertificate, false) {
 		if err := CheckCertificateGeneration(ironic); err != nil {
 			return err
 		}

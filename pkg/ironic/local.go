@@ -197,7 +197,7 @@ func GenerateLocalManifests(cctx ControllerContext, resources *Resources) ([]run
 		resources.TLSSecret = tlsSecret
 	}
 
-	if err := CheckGeneratedCAUse(resources.TLSSecret, resources.BMCCASecret, resources.TrustedCASecret); err != nil {
+	if err := CheckGeneratedCAUse(resources.APISecret, resources.TLSSecret, resources.BMCCASecret, resources.TrustedCASecret); err != nil {
 		return nil, err
 	}
 

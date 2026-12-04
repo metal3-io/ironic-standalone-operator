@@ -35,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -119,27 +118,15 @@ func (r *IronicReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logger.Info("object has been fully reconciled")
-	return r.certificateCheckResult(cctx, ironicConf)
+	return certificateCheckResult(ironicConf), nil
 }
 
-func (r *IronicReconciler) certificateCheckResult(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic) (ctrl.Result, error) {
-	if ironicConf.Spec.TLS.CertificateName != ironic.GeneratedTLSSecretName(ironicConf) {
-		return ctrl.Result{}, nil
+// certificateCheckResult requeues a managed certificate hourly, so it is renewed in time.
+func certificateCheckResult(ironicConf *metal3api.Ironic) ctrl.Result {
+	if !ironic.IsCertificateManaged(ironicConf) {
+		return ctrl.Result{}
 	}
-
-	tlsSecret, err := r.readSecret(cctx, ironicConf, ironic.GeneratedTLSSecretName(ironicConf))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	caSecret, err := r.readSecret(cctx, ironicConf, ironic.GeneratedCASecretName(ironicConf))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if tlsSecret == nil || caSecret == nil || !ironic.IsGeneratedSecret(tlsSecret, ironicConf) {
-		return ctrl.Result{}, nil
-	}
-
-	return ctrl.Result{RequeueAfter: ironic.NextCertificateCheck(tlsSecret, caSecret, certificateCheckInterval, time.Now())}, nil
+	return ctrl.Result{RequeueAfter: certificateCheckInterval}
 }
 
 func (r *IronicReconciler) setNotReady(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, reason, message string) error {
@@ -283,7 +270,11 @@ func (r *IronicReconciler) handleIronic(cctx ironic.ControllerContext, ironicCon
 		return false, nil
 	}
 
-	if err = ironic.CheckGeneratedCAUse(tlsSecret, bmcCASecret, trustedCASecret); err != nil {
+	mountedSecrets, err := r.mountedSecrets(cctx, ironicConf, resources)
+	if err != nil {
+		return true, err
+	}
+	if err = ironic.CheckGeneratedCAUse(mountedSecrets...); err != nil {
 		_ = r.setNotReady(cctx, ironicConf, metal3api.IronicReasonFailed, err.Error())
 		r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonInvalidLinkedRes, "%v", err)
 		return false, nil
@@ -459,7 +450,7 @@ func (r *IronicReconciler) ensureTLSSecret(cctx ironic.ControllerContext, ironic
 		return nil, false, nil
 	}
 
-	if tlsConf.CertificateName == ironic.GeneratedTLSSecretName(ironicConf) {
+	if ironic.IsCertificateManaged(ironicConf) {
 		var generated bool
 		generated, err = r.hasGeneratedCertificate(cctx, ironicConf)
 		if err != nil {
@@ -484,6 +475,27 @@ func (r *IronicReconciler) readSecret(cctx ironic.ControllerContext, ironicConf 
 		return nil, fmt.Errorf("cannot load secret %s/%s: %w", ironicConf.Namespace, name, err)
 	}
 	return secret, nil
+}
+
+// mountedSecrets returns the secrets that Ironic workloads mount, including the database ones.
+func (r *IronicReconciler) mountedSecrets(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, resources ironic.Resources) ([]*corev1.Secret, error) {
+	secrets := []*corev1.Secret{
+		resources.APISecret, resources.TLSSecret, resources.BMCCASecret, resources.TrustedCASecret,
+		resources.SwitchConfigSecret, resources.SwitchCredentialsSecret,
+	}
+	if db := ironicConf.Spec.Database; db != nil {
+		for _, name := range []string{db.CredentialsName, db.TLSCertificateName} {
+			if name == "" {
+				continue
+			}
+			secret, err := r.readSecret(cctx, ironicConf, name)
+			if err != nil {
+				return nil, err
+			}
+			secrets = append(secrets, secret)
+		}
+	}
+	return secrets, nil
 }
 
 func (r *IronicReconciler) notGeneratedError(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, name string) error {
@@ -517,8 +529,8 @@ func (r *IronicReconciler) hasGeneratedCertificate(cctx ironic.ControllerContext
 			return false, err
 		}
 		if secret == nil {
-			// Both are gone: regenerate only if generation is still requested.
-			return ptr.Deref(ironicConf.Spec.TLS.GenerateCertificate, false), nil
+			// Both are gone: regenerate, generation is still requested.
+			return true, nil
 		}
 	}
 	if secret.Labels[ironic.LabelGeneratedCertificate] == "" {

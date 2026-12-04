@@ -2031,8 +2031,12 @@ func TestValidateIronicGeneratedCertificateWithHA(t *testing.T) {
 	}
 	require.ErrorContains(t, ValidateIronic(&spec, nil), "tls.generateCertificate is not supported with highAvailability")
 
-	spec.TLS.CertificateName = "user-tls"
-	require.NoError(t, ValidateIronic(&spec, nil))
+	// Still checked once the controller has filled in certificateName.
+	spec.TLS.CertificateName = "test-tls"
+	require.ErrorContains(t, ValidateIronic(&spec, &spec), "set it to false and provide tls.certificateName instead")
+
+	spec.TLS.GenerateCertificate = ptr.To(false)
+	require.NoError(t, ValidateIronic(&spec, &spec))
 }
 
 func TestCheckGeneratedCAUse(t *testing.T) {

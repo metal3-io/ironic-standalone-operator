@@ -100,9 +100,7 @@ func TestEnsureTLSSecret_Lifecycle(t *testing.T) {
 	assert.False(t, requeue)
 	assert.Equal(t, tlsSecret.ResourceVersion, getTestSecret(t, r.Client, testTLSSecretName).ResourceVersion)
 	assert.Empty(t, drainEvents(recorder))
-	result, err := r.certificateCheckResult(cctx, updated)
-	require.NoError(t, err)
-	assert.Equal(t, time.Hour, result.RequeueAfter)
+	assert.Equal(t, time.Hour, certificateCheckResult(updated).RequeueAfter)
 
 	ca := getTestSecret(t, r.Client, testCASecretName)
 	updated.Spec.Networking.IPAddress = "192.168.0.3"
@@ -113,13 +111,18 @@ func TestEnsureTLSSecret_Lifecycle(t *testing.T) {
 	assert.Equal(t, ca.Data, getTestSecret(t, r.Client, testCASecretName).Data)
 	assert.True(t, hasEvent(drainEvents(recorder), "Normal CertificateRenewed"))
 
-	// A generated certificate stays managed with false, so HA is rejected.
-	updated.Spec.TLS.GenerateCertificate = ptr.To(false)
 	updated.Spec.HighAvailability = true
 	_, _, err = r.ensureTLSSecret(cctx, updated)
 	require.ErrorContains(t, err, "not supported with highAvailability")
-	assert.Equal(t, renewed.Data, getTestSecret(t, r.Client, testTLSSecretName).Data)
 	assert.True(t, hasEvent(drainEvents(recorder), "Warning CertificateError"))
+
+	// false ends management, the certificate is used as it is.
+	updated.Spec.TLS.GenerateCertificate = ptr.To(false)
+	tlsSecret, _, err = r.ensureTLSSecret(cctx, updated)
+	require.NoError(t, err)
+	assert.Equal(t, renewed.Data, tlsSecret.Data)
+	assert.Empty(t, drainEvents(recorder))
+	assert.Zero(t, certificateCheckResult(updated).RequeueAfter)
 }
 
 func TestEnsureTLSSecret_RecreatesDeletedSecrets(t *testing.T) {
@@ -130,8 +133,8 @@ func TestEnsureTLSSecret_RecreatesDeletedSecrets(t *testing.T) {
 		ExpectedError string
 		NewCA         bool
 	}{
-		{Scenario: "server certificate", Deleted: []string{testTLSSecretName}},
-		{Scenario: "CA", Deleted: []string{testCASecretName}, NewCA: true},
+		{Scenario: "server certificate", Deleted: []string{testTLSSecretName}, Generate: true},
+		{Scenario: "CA", Deleted: []string{testCASecretName}, Generate: true, NewCA: true},
 		{Scenario: "both", Deleted: []string{testTLSSecretName, testCASecretName}, Generate: true, NewCA: true},
 		{Scenario: "both without generation", Deleted: []string{testTLSSecretName, testCASecretName}, ExpectedError: "cannot load secret test-ns/test-ironic-tls"},
 	}
@@ -226,9 +229,6 @@ func TestEnsureTLSSecret_UserSecretReplacesGenerated(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, requeue)
 	assert.Equal(t, userSecret.Data, tlsSecret.Data)
-	result, err := r.certificateCheckResult(cctx, ironicObj)
-	require.NoError(t, err)
-	assert.Zero(t, result.RequeueAfter)
 }
 
 func TestEnsureTLSSecret_NoGeneration(t *testing.T) {
@@ -245,4 +245,31 @@ func TestEnsureTLSSecret_NoGeneration(t *testing.T) {
 		assert.False(t, requeue)
 		assert.Nil(t, tlsSecret)
 	}
+}
+
+func TestMountedSecrets_RejectGeneratedCA(t *testing.T) {
+	scheme := newTestScheme()
+	ironicObj := newGeneratingIronic()
+	r := newTestReconciler(scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(ironicObj), events.NewFakeRecorder(10))
+	cctx := newTestControllerContext(t, scheme, r.Client)
+	_, _, err := r.ensureTLSSecret(cctx, ironicObj)
+	require.NoError(t, err)
+	caSecret := getTestSecret(t, r.Client, testCASecretName)
+	caErr := "secret test-ironic-tls-ca contains the private key of a generated CA, use ca.crt from secret test-ironic-tls instead"
+
+	// A missing database secret is not an error here.
+	ironicObj.Spec.Database = &metal3api.Database{CredentialsName: "missing"}
+	secrets, err := r.mountedSecrets(cctx, ironicObj, ironic.Resources{})
+	require.NoError(t, err)
+	require.NoError(t, ironic.CheckGeneratedCAUse(secrets...))
+
+	ironicObj.Spec.Database.TLSCertificateName = testCASecretName
+	secrets, err = r.mountedSecrets(cctx, ironicObj, ironic.Resources{})
+	require.NoError(t, err)
+	require.EqualError(t, ironic.CheckGeneratedCAUse(secrets...), caErr)
+
+	ironicObj.Spec.Database = nil
+	secrets, err = r.mountedSecrets(cctx, ironicObj, ironic.Resources{SwitchConfigSecret: caSecret})
+	require.NoError(t, err)
+	require.EqualError(t, ironic.CheckGeneratedCAUse(secrets...), caErr)
 }

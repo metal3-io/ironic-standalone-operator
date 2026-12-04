@@ -12403,7 +12403,8 @@ which may be required for hardware that cannot accept HTTPS links.<br/>
         <td>boolean</td>
         <td>
           GenerateCertificate makes the operator generate a self-signed certificate when CertificateName is empty,
-set CertificateName to it and keep it renewed. Needs a fixed address; not supported with HighAvailability.<br/>
+set CertificateName to it and keep it renewed. Needs a fixed address; not supported with HighAvailability.
+Setting it to false stops the renewal, TLS stays on until CertificateName is cleared.<br/>
         </td>
         <td>false</td>
       </tr><tr>
