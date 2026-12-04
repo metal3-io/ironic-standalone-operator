@@ -49,6 +49,11 @@ func ShouldGenerateCertificate(tlsConf *metal3api.TLS) bool {
 	return tlsConf.CertificateName == "" && ptr.Deref(tlsConf.GenerateCertificate, false)
 }
 
+// IsCertificateManaged reports whether the generated certificate is in use and kept renewed.
+func IsCertificateManaged(ironic *metal3api.Ironic) bool {
+	return ptr.Deref(ironic.Spec.TLS.GenerateCertificate, false) && ironic.Spec.TLS.CertificateName == GeneratedTLSSecretName(ironic)
+}
+
 func urlHost(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
@@ -60,7 +65,7 @@ func urlHost(rawURL string) string {
 // CheckCertificateGeneration checks that a generated certificate can cover all Ironic addresses.
 func CheckCertificateGeneration(ironic *metal3api.IronicSpec) error {
 	if ironic.HighAvailability {
-		return errors.New("tls.generateCertificate is not supported with highAvailability, provide tls.certificateName instead")
+		return errors.New("tls.generateCertificate is not supported with highAvailability, set it to false and provide tls.certificateName instead")
 	}
 
 	networking := &ironic.Networking
@@ -354,18 +359,6 @@ func UpdateServerCertificate(secret, caSecret *corev1.Secret, dnsNames []string,
 		caCertKey:               caPEM,
 	}
 	return reason, nil
-}
-
-func NextCertificateCheck(secret, caSecret *corev1.Secret, maxWait time.Duration, now time.Time) time.Duration {
-	result := maxWait
-	if cert, _, err := parseKeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey]); err == nil {
-		result = min(result, cert.NotAfter.Add(-certificateRenewal).Sub(now))
-	}
-	if caCert, _, err := parseKeyPair(caSecret.Data[caCertKey], caSecret.Data[caKeyKey]); err == nil {
-		result = min(result, caCert.NotAfter.Add(-certificateValidity).Sub(now))
-	}
-	// RequeueAfter of zero disables the requeue.
-	return max(result, time.Second)
 }
 
 // GenerateLocalCertificate generates a TLS secret for local mode without keeping the CA key.
