@@ -12399,6 +12399,15 @@ which may be required for hardware that cannot accept HTTPS links.<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>generateCertificate</b></td>
+        <td>boolean</td>
+        <td>
+          GenerateCertificate makes the operator generate a self-signed certificate when CertificateName is empty,
+set CertificateName to it and keep it renewed. Needs a fixed address; not supported with HighAvailability.
+Setting it to false stops the renewal, TLS stays on until CertificateName is cleared.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>insecureRPC</b></td>
         <td>boolean</td>
         <td>

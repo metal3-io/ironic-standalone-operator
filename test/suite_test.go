@@ -23,6 +23,7 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -46,6 +47,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -981,6 +983,53 @@ var _ = Describe("Ironic resource", func() {
 
 		ironic = WaitForIronic(name)
 		VerifyIronic(ironic, TestAssumptions{withTLS: true})
+	})
+
+	It("creates Ironic with a generated TLS certificate", Label("tls-generated", "tls"), func() {
+		name := types.NamespacedName{
+			Name:      "test-ironic",
+			Namespace: namespace,
+		}
+
+		ironic := helpers.NewIronic(ctx, k8sClient, name, metal3api.IronicSpec{
+			Networking: metal3api.Networking{
+				ExternalIP: os.Getenv("PROVISIONING_IP"),
+			},
+			TLS: metal3api.TLS{
+				GenerateCertificate: ptr.To(true),
+			},
+		})
+		DeferCleanup(func() {
+			CollectLogs(namespace)
+			DeleteAndWait(ironic)
+		})
+
+		ironic = WaitForIronic(name)
+		Expect(ironic.Spec.TLS.CertificateName).To(Equal(name.Name + "-tls"))
+
+		By("checking the API with the generated CA")
+
+		tlsSecret, err := clientset.CoreV1().Secrets(namespace).Get(ctx, ironic.Spec.TLS.CertificateName, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tlsSecret.Data).NotTo(HaveKey("ca.key"))
+		apiSecret, err := clientset.CoreV1().Secrets(namespace).Get(ctx, ironic.Spec.APICredentialsName, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+
+		httpClient := helpers.NewHTTPClientWithCA(tlsSecret.Data["ca.crt"], fmt.Sprintf("%s.%s.svc", name.Name, namespace))
+		withTimeout, cancel := context.WithTimeout(ctx, 1*time.Minute)
+		defer cancel()
+		currentIronicIPs := getCurrentIronicIPs(withTimeout, namespace, name.Name)
+		Expect(currentIronicIPs).NotTo(BeEmpty())
+		for _, ironicIP := range currentIronicIPs {
+			req, err := http.NewRequestWithContext(withTimeout, http.MethodGet, fmt.Sprintf("https://%s/v1/nodes", net.JoinHostPort(ironicIP, "6385")), http.NoBody)
+			Expect(err).NotTo(HaveOccurred())
+			req.SetBasicAuth(string(apiSecret.Data[corev1.BasicAuthUsernameKey]), string(apiSecret.Data[corev1.BasicAuthPasswordKey]))
+
+			resp, err := httpClient.Do(req)
+			Expect(err).NotTo(HaveOccurred())
+			resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		}
 	})
 
 	It("creates Ironic 37.0 and upgrades to 38.0", Label("v370-to-380", "upgrade"), func() {

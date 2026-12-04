@@ -6243,6 +6243,12 @@ spec:
                       DisableVirtualMediaTLS turns off TLS on the virtual media server,
                       which may be required for hardware that cannot accept HTTPS links.
                     type: boolean
+                  generateCertificate:
+                    description: |-
+                      GenerateCertificate makes the operator generate a self-signed certificate when CertificateName is empty,
+                      set CertificateName to it and keep it renewed. Needs a fixed address; not supported with HighAvailability.
+                      Setting it to false stops the renewal, TLS stays on until CertificateName is cleared.
+                    type: boolean
                   insecureRPC:
                     description: |-
                       InsecureRPC disables TLS validation for the internal RPC.
