@@ -365,11 +365,14 @@ func validateContainerInputs(ironic, old *metal3api.IronicSpec) error {
 }
 
 // ValidateIronicAdmission validates an Ironic spec during admission.
-// Reconciliation continues to use ValidateIronic so an object stored before
-// these checks existed is still managed after an operator upgrade.
-// On update, the added checks apply only to values that differ from old,
-// including when the operator removes a finalizer during deletion.
+// Metadata-only updates are allowed even if the stored spec is no longer valid,
+// so finalizers can be removed after an operator upgrade retires a version.
+// Reconciliation continues to use the strict ValidateIronic checks.
 func ValidateIronicAdmission(ironic *metal3api.IronicSpec, old *metal3api.IronicSpec) error {
+	if old != nil && reflect.DeepEqual(ironic, old) {
+		return nil
+	}
+
 	if err := ValidateIronic(ironic, old); err != nil {
 		return err
 	}

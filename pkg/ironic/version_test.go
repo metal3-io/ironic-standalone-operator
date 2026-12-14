@@ -61,13 +61,13 @@ func TestWithIronicOverrides(t *testing.T) {
 
 			Ironic: metal3api.Ironic{
 				Spec: metal3api.IronicSpec{
-					Version: "39.0",
+					Version: "40.0",
 				},
 			},
 
 			Expected: VersionInfo{
-				InstalledVersion:       metal3api.Version390,
-				IronicImage:            "quay.io/metal3-io/ironic:release-39.0",
+				InstalledVersion:       metal3api.Version400,
+				IronicImage:            "quay.io/metal3-io/ironic:release-40.0",
 				KeepalivedImage:        "quay.io/metal3-io/keepalived:latest",
 				RamdiskDownloaderImage: "quay.io/metal3-io/ironic-ipa-downloader:latest",
 			},
@@ -124,8 +124,8 @@ func TestPrometheusExporterVersionCheck(t *testing.T) {
 		expectedError string
 	}{
 		{
-			name:          "PrometheusExporter with version 37.0",
-			version:       metal3api.Version370,
+			name:          "PrometheusExporter with version 40.0",
+			version:       metal3api.Version400,
 			enabled:       true,
 			expectedError: "",
 		},
@@ -183,80 +183,78 @@ func TestPrometheusExporterVersionCheck(t *testing.T) {
 	}
 }
 
-func TestMultiRangeDHCPVersionCheck(t *testing.T) {
+func TestNetworkingServiceVersionCheck(t *testing.T) {
 	testCases := []struct {
 		name          string
-		version       metal3api.Version
-		dhcp          *metal3api.DHCP
+		networking    *metal3api.NetworkingService
 		expectedError string
 	}{
 		{
-			name:    "no DHCP at all",
-			version: metal3api.Version370,
+			name: "no networking service",
 		},
 		{
-			name:    "DHCP without ExtraRanges on older version (allowed)",
-			version: metal3api.Version370,
-			dhcp: &metal3api.DHCP{
-				NetworkCIDR: "192.0.2.0/24",
-				RangeBegin:  "192.0.2.10",
-				RangeEnd:    "192.0.2.100",
-			},
-		},
-		{
-			name:    "ExtraRanges on latest version",
-			version: metal3api.VersionLatest,
-			dhcp: &metal3api.DHCP{
-				NetworkCIDR: "192.0.2.0/24",
-				RangeBegin:  "192.0.2.10",
-				RangeEnd:    "192.0.2.100",
-				ExtraRanges: []metal3api.DHCPRange{
-					{NetworkCIDR: "198.51.100.0/24", RangeBegin: "198.51.100.10", RangeEnd: "198.51.100.100"},
+			name: "disabled networking service",
+			networking: &metal3api.NetworkingService{
+				ProviderNetworks: []metal3api.ProviderNetworkConfig{
+					{Type: metal3api.ProviderNetworkCleaning, Mode: metal3api.SwitchportModeHybrid, NativeVLAN: 100, AllowedVLANs: []string{"200"}, MTU: 9000},
 				},
 			},
 		},
 		{
-			name:    "ExtraRanges on 37.0 is allowed",
-			version: metal3api.Version370,
-			dhcp: &metal3api.DHCP{
-				NetworkCIDR: "192.0.2.0/24",
-				RangeBegin:  "192.0.2.10",
-				RangeEnd:    "192.0.2.100",
-				ExtraRanges: []metal3api.DHCPRange{
-					{NetworkCIDR: "198.51.100.0/24", RangeBegin: "198.51.100.10", RangeEnd: "198.51.100.100"},
+			name: "access and trunk without MTU",
+			networking: &metal3api.NetworkingService{
+				Enabled: true,
+				ProviderNetworks: []metal3api.ProviderNetworkConfig{
+					{Type: metal3api.ProviderNetworkIdle, Mode: metal3api.SwitchportModeAccess, NativeVLAN: 100},
+					{Type: metal3api.ProviderNetworkCleaning, Mode: metal3api.SwitchportModeTrunk, NativeVLAN: 100, AllowedVLANs: []string{"200"}},
 				},
 			},
 		},
 		{
-			name:    "ExtraRanges on 35.0 is rejected",
-			version: metal3api.Version{Major: 35, Minor: 0},
-			dhcp: &metal3api.DHCP{
-				NetworkCIDR: "192.0.2.0/24",
-				RangeBegin:  "192.0.2.10",
-				RangeEnd:    "192.0.2.100",
-				ExtraRanges: []metal3api.DHCPRange{
-					{NetworkCIDR: "198.51.100.0/24", RangeBegin: "198.51.100.10", RangeEnd: "198.51.100.100"},
+			name: "MTU",
+			networking: &metal3api.NetworkingService{
+				Enabled: true,
+				ProviderNetworks: []metal3api.ProviderNetworkConfig{
+					{Type: metal3api.ProviderNetworkIdle, Mode: metal3api.SwitchportModeAccess, NativeVLAN: 100, MTU: 1500},
 				},
 			},
-			expectedError: "networking.dhcp.extraRanges requires Ironic 37.0 or newer",
+			expectedError: "networkingService.providerNetworks[0].mtu requires Ironic 40.0 or newer",
 		},
+		{
+			name: "hybrid mode",
+			networking: &metal3api.NetworkingService{
+				Enabled: true,
+				ProviderNetworks: []metal3api.ProviderNetworkConfig{
+					{Type: metal3api.ProviderNetworkIdle, Mode: metal3api.SwitchportModeAccess, NativeVLAN: 100},
+					{Type: metal3api.ProviderNetworkCleaning, Mode: metal3api.SwitchportModeHybrid, NativeVLAN: 100, AllowedVLANs: []string{"200"}},
+				},
+			},
+			expectedError: "networkingService.providerNetworks[1].mode hybrid requires Ironic 40.0 or newer",
+		},
+	}
+	versions := []struct {
+		version     metal3api.Version
+		supportsNew bool
+	}{
+		{version: metal3api.Version380},
+		{version: metal3api.Version390},
+		{version: metal3api.Version400, supportsNew: true},
+		{version: metal3api.VersionLatest, supportsNew: true},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ironic := &metal3api.Ironic{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "test"},
-				Spec: metal3api.IronicSpec{
-					Networking: metal3api.Networking{DHCP: tc.dhcp},
-				},
-			}
-			err := CheckVersion(Resources{Ironic: ironic}, tc.version)
-			if tc.expectedError != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.expectedError)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
+		for _, v := range versions {
+			t.Run(tc.name+"/"+v.version.String(), func(t *testing.T) {
+				resources := Resources{
+					Ironic: &metal3api.Ironic{Spec: metal3api.IronicSpec{NetworkingService: tc.networking}},
+				}
+				err := CheckVersion(resources, v.version)
+				if tc.expectedError != "" && !v.supportsNew {
+					require.EqualError(t, err, tc.expectedError)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
 	}
 }

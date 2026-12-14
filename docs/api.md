@@ -1006,7 +1006,8 @@ ProviderNetworkConfig defines the network configuration for Ironic service opera
         <td><b>mode</b></td>
         <td>enum</td>
         <td>
-          Mode specifies the switch port mode for service operations<br/>
+          Mode specifies the switch port mode for service operations.
+Hybrid mode requires Ironic 40.0 or newer.<br/>
           <br/>
             <i>Enum</i>: access, trunk, hybrid<br/>
             <i>Default</i>: access<br/>
@@ -1044,7 +1045,8 @@ Each entry can be a single VLAN ID (e.g., "100") or a range (e.g., "100-200").<b
         <td><b>mtu</b></td>
         <td>integer</td>
         <td>
-          MTU defines the MTU to be applied to the switch port configuration.<br/>
+          MTU defines the MTU to be applied to the switch port configuration.
+Requires Ironic 40.0 or newer.<br/>
           <br/>
             <i>Format</i>: int32<br/>
             <i>Minimum</i>: 1280<br/>

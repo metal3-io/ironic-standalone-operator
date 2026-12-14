@@ -446,7 +446,7 @@ func TestValidateIronic(t *testing.T) {
 		{
 			Scenario: "with version",
 			Ironic: metal3api.IronicSpec{
-				Version: "37.0",
+				Version: "40.0",
 			},
 		},
 		{
@@ -461,7 +461,7 @@ func TestValidateIronic(t *testing.T) {
 			Ironic: metal3api.IronicSpec{
 				Version: "42.42",
 			},
-			ExpectedError: "version 42.42 is not supported, supported versions are 37.0, 38.0, 39.0, latest",
+			ExpectedError: "version 42.42 is not supported, supported versions are 38.0, 39.0, 40.0, latest",
 		},
 		{
 			Scenario: "change existing database config",
@@ -2057,12 +2057,29 @@ func TestValidateIronicLeavesStoredContainerInputs(t *testing.T) {
 	require.NoError(t, ValidateIronicAdmission(&spec, &spec))
 
 	updated := spec
-	updated.Version = "37.0"
+	updated.Version = "38.0"
 	require.NoError(t, ValidateIronicAdmission(&updated, &spec))
 
 	changedInterface := spec
 	changedInterface.Networking.Interface = "eth0;id"
 	require.Error(t, ValidateIronicAdmission(&changedInterface, &spec))
+}
+
+func TestValidateIronicAdmissionRetiredVersion(t *testing.T) {
+	spec := metal3api.IronicSpec{Version: "37.0"}
+	old := spec.DeepCopy()
+
+	require.ErrorContains(t, ValidateIronicAdmission(&spec, nil), "version 37.0 is not supported")
+	require.NoError(t, ValidateIronicAdmission(&spec, old))
+	// Admission must not make a retired version deployable by reconciliation.
+	require.ErrorContains(t, ValidateIronic(&spec, old), "version 37.0 is not supported")
+
+	changed := spec.DeepCopy()
+	changed.DeployRamdisk.ExtraKernelParams = "console=ttyS0"
+	require.ErrorContains(t, ValidateIronicAdmission(changed, old), "version 37.0 is not supported")
+
+	changed.Version = "40.0"
+	require.NoError(t, ValidateIronicAdmission(changed, old))
 }
 
 func TestValidateCASettings(t *testing.T) {

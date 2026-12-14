@@ -55,16 +55,16 @@ import (
 	"github.com/metal3-io/ironic-standalone-operator/test/helpers"
 )
 
-// NOTE(dtantsur): these two constants refer to the Ironic API version (which
+// NOTE(dtantsur): these constants refer to the Ironic API version (which
 // is different from the version of Ironic itself). Versions are incremented
 // every time the API is changed. The listing of all versions is here:
 // https://docs.openstack.org/ironic/latest/contributor/webapi-version-history.html
 const (
 	// NOTE(dtantsur): latest is now at least 1.115, so we can rely on this
-	// value to check that specifying Version: 37.0 actually installs 37.0.
-	apiVersionIn370 = "1.112"
+	// value to check that specifying Version: 38.0 actually installs 38.0.
 	apiVersionIn380 = "1.113"
 	apiVersionIn390 = "1.115"
+	apiVersionIn400 = "1.115"
 	// Update this periodically to make sure we're installing the latest version by default.
 	knownAPIMinorVersion = 115
 
@@ -983,19 +983,19 @@ var _ = Describe("Ironic resource", func() {
 		VerifyIronic(ironic, TestAssumptions{withTLS: true})
 	})
 
-	It("creates Ironic 37.0 and upgrades to 38.0", Label("v370-to-380", "upgrade"), func() {
-		testUpgrade("37.0", "38.0", apiVersionIn370, apiVersionIn380, namespace)
-	})
-
 	It("creates Ironic 38.0 and upgrades to 39.0", Label("v380-to-390", "upgrade"), func() {
 		testUpgrade("38.0", "39.0", apiVersionIn380, apiVersionIn390, namespace)
 	})
 
-	It("creates Ironic 39.0 and upgrades to latest", Label("v390-to-latest", "upgrade"), func() {
-		testUpgrade("39.0", "latest", apiVersionIn390, "", namespace)
+	It("creates Ironic 39.0 and upgrades to 40.0", Label("v390-to-400", "upgrade"), func() {
+		testUpgrade("39.0", "40.0", apiVersionIn390, apiVersionIn400, namespace)
 	})
 
-	It("creates Ironic 37.0 with database, then upgrades it to 38.0, then 39.0", Label("db-v370-to-380-to-390", "upgrade"), func() {
+	It("creates Ironic 40.0 and upgrades to latest", Label("v400-to-latest", "upgrade"), func() {
+		testUpgrade("40.0", "latest", apiVersionIn400, "", namespace)
+	})
+
+	It("creates Ironic 38.0 with database, then upgrades it to 39.0, then 40.0", Label("db-v380-to-390-to-400", "upgrade"), func() {
 		helpers.SkipIfCustomImage()
 
 		name := types.NamespacedName{
@@ -1005,7 +1005,7 @@ var _ = Describe("Ironic resource", func() {
 
 		ironic := helpers.NewIronic(ctx, k8sClient, name, metal3api.IronicSpec{
 			Database: helpers.CreateDatabase(ctx, k8sClient, name),
-			Version:  "37.0",
+			Version:  "38.0",
 		})
 		DeferCleanup(func() {
 			CollectLogs(namespace)
@@ -1013,27 +1013,27 @@ var _ = Describe("Ironic resource", func() {
 		})
 
 		ironic = WaitForIronic(name)
-		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn370})
-
-		By("upgrading to Ironic 38.0")
-
-		patch := client.MergeFrom(ironic.DeepCopy())
-		ironic.Spec.Version = "38.0"
-		err := k8sClient.Patch(ctx, ironic, patch)
-		Expect(err).NotTo(HaveOccurred())
-
-		ironic = WaitForUpgrade(name, "38.0")
 		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn380})
 
 		By("upgrading to Ironic 39.0")
 
-		patch = client.MergeFrom(ironic.DeepCopy())
+		patch := client.MergeFrom(ironic.DeepCopy())
 		ironic.Spec.Version = "39.0"
-		err = k8sClient.Patch(ctx, ironic, patch)
+		err := k8sClient.Patch(ctx, ironic, patch)
 		Expect(err).NotTo(HaveOccurred())
 
 		ironic = WaitForUpgrade(name, "39.0")
 		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn390})
+
+		By("upgrading to Ironic 40.0")
+
+		patch = client.MergeFrom(ironic.DeepCopy())
+		ironic.Spec.Version = "40.0"
+		err = k8sClient.Patch(ctx, ironic, patch)
+		Expect(err).NotTo(HaveOccurred())
+
+		ironic = WaitForUpgrade(name, "40.0")
+		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn400})
 	})
 
 	It("refuses to downgrade Ironic with a database", Label("no-db-downgrade", "upgrade"), func() {
@@ -1046,7 +1046,7 @@ var _ = Describe("Ironic resource", func() {
 
 		ironic := helpers.NewIronic(ctx, k8sClient, name, metal3api.IronicSpec{
 			Database: helpers.CreateDatabase(ctx, k8sClient, name),
-			Version:  "39.0",
+			Version:  "40.0",
 		})
 		DeferCleanup(func() {
 			CollectLogs(namespace)
@@ -1054,28 +1054,28 @@ var _ = Describe("Ironic resource", func() {
 		})
 
 		ironic = WaitForIronic(name)
-		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn390})
+		VerifyIronic(ironic, TestAssumptions{maxAPIVersion: apiVersionIn400})
 
-		By("downgrading to Ironic 38.0")
+		By("downgrading to Ironic 39.0")
 
 		patch := client.MergeFrom(ironic.DeepCopy())
-		ironic.Spec.Version = "38.0"
+		ironic.Spec.Version = "39.0"
 		err := k8sClient.Patch(ctx, ironic, patch)
 		Expect(err).NotTo(HaveOccurred())
 
 		WaitForIronicFailure(name, "Ironic does not support downgrades", true)
 	})
 
-	It("creates Ironic 37.0 with HA and upgrades to 38.0", Label("ha-v370-to-380", "ha", "upgrade"), func() {
-		testUpgradeHA("37.0", "38.0", apiVersionIn370, apiVersionIn380, namespace)
-	})
-
 	It("creates Ironic 38.0 with HA and upgrades to 39.0", Label("ha-v380-to-390", "ha", "upgrade"), func() {
 		testUpgradeHA("38.0", "39.0", apiVersionIn380, apiVersionIn390, namespace)
 	})
 
-	It("creates Ironic 39.0 with HA and upgrades to latest", Label("ha-v390-to-latest", "ha", "upgrade"), func() {
-		testUpgradeHA("39.0", "latest", apiVersionIn390, "", namespace)
+	It("creates Ironic 39.0 with HA and upgrades to 40.0", Label("ha-v390-to-400", "ha", "upgrade"), func() {
+		testUpgradeHA("39.0", "40.0", apiVersionIn390, apiVersionIn400, namespace)
+	})
+
+	It("creates Ironic 40.0 with HA and upgrades to latest", Label("ha-v400-to-latest", "ha", "upgrade"), func() {
+		testUpgradeHA("40.0", "latest", apiVersionIn400, "", namespace)
 	})
 
 	It("creates Ironic with keepalived and DHCP", Label("keepalived-dnsmasq"), func() {

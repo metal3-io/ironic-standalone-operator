@@ -477,16 +477,18 @@ spec:
                           type: array
                         mode:
                           default: access
-                          description: Mode specifies the switch port mode for service
-                            operations
+                          description: |-
+                            Mode specifies the switch port mode for service operations.
+                            Hybrid mode requires Ironic 40.0 or newer.
                           enum:
                           - access
                           - trunk
                           - hybrid
                           type: string
                         mtu:
-                          description: MTU defines the MTU to be applied to the switch
-                            port configuration.
+                          description: |-
+                            MTU defines the MTU to be applied to the switch port configuration.
+                            Requires Ironic 40.0 or newer.
                           format: int32
                           maximum: 9216
                           minimum: 1280
