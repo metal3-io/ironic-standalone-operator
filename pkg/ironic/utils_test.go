@@ -939,6 +939,33 @@ func TestContainerOverridesMerge(t *testing.T) {
 	assert.Len(t, existing[0].Env, 2)
 }
 
+func TestContainerOverridesMergeReplacesDuplicateEnv(t *testing.T) {
+	// buildIronicEnvVars can emit the same variable twice (extraConfig and the
+	// Prometheus exporter), and Kubernetes uses the last one.
+	existing := []corev1.Container{{
+		Name: "ironic",
+		Env: []corev1.EnvVar{
+			{Name: "OS_SENSOR_DATA__INTERVAL", Value: "60"},
+			{Name: "A", Value: "1"},
+			{Name: "OS_SENSOR_DATA__INTERVAL", Value: "120"},
+		},
+	}}
+	overrides := []corev1.Container{{
+		Name: "ironic",
+		Env: []corev1.EnvVar{
+			{Name: "OS_SENSOR_DATA__INTERVAL", Value: "30"},
+		},
+	}}
+
+	result := applyContainerOverrides(existing, overrides, metal3api.ContainerOverrideModeMerge)
+
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: "OS_SENSOR_DATA__INTERVAL", Value: "30"},
+		{Name: "A", Value: "1"},
+		{Name: "OS_SENSOR_DATA__INTERVAL", Value: "30"},
+	}, result[0].Env)
+}
+
 func TestContainerOverridesMergeReplacesPointerFields(t *testing.T) {
 	existing := []corev1.Container{{
 		Name:            "ironic",

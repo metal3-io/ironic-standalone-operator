@@ -387,6 +387,8 @@ func mergeMaps[M ~map[K]V, K, V comparable](m1 M, m2 M) M {
 
 // mergeByName returns existing with items that have the same name as an override
 // item replaced by it, followed by the override items with new names.
+// Every existing item with a matching name is replaced, so duplicates in existing
+// (e.g. an env var set twice) can't shadow the override.
 // Items for which name returns an empty string are always appended.
 func mergeByName[T any](existing []T, overrides []T, name func(T) string) []T {
 	if len(overrides) == 0 {
@@ -401,10 +403,12 @@ func mergeByName[T any](existing []T, overrides []T, name func(T) string) []T {
 		}
 	}
 
+	matched := make(map[string]bool, len(overrideMap))
 	for _, item := range existing {
-		if override, found := overrideMap[name(item)]; found {
+		n := name(item)
+		if override, found := overrideMap[n]; found {
 			result = append(result, override)
-			delete(overrideMap, name(item))
+			matched[n] = true
 		} else {
 			result = append(result, item)
 		}
@@ -412,9 +416,7 @@ func mergeByName[T any](existing []T, overrides []T, name func(T) string) []T {
 
 	for _, item := range overrides {
 		n := name(item)
-		if n == "" {
-			result = append(result, item)
-		} else if _, stillInMap := overrideMap[n]; stillInMap {
+		if n == "" || !matched[n] {
 			result = append(result, item)
 		}
 	}
