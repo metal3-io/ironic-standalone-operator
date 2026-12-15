@@ -65,6 +65,19 @@ func TestParsing(t *testing.T) {
 	}
 }
 
+func TestValidateVersion(t *testing.T) {
+	for _, version := range []string{"latest", "40.0", "39.0", "38.0"} {
+		t.Run(version, func(t *testing.T) {
+			require.NoError(t, ValidateVersion(version))
+		})
+	}
+
+	t.Run("unsupported version", func(t *testing.T) {
+		require.EqualError(t, ValidateVersion("37.0"),
+			"version 37.0 is not supported, supported versions are 38.0, 39.0, 40.0, latest")
+	})
+}
+
 func TestComparing(t *testing.T) {
 	testCases := []struct {
 		Scenario string

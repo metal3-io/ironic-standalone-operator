@@ -1,7 +1,6 @@
 package ironic
 
 import (
-	"errors"
 	"fmt"
 
 	metal3api "github.com/metal3-io/ironic-standalone-operator/api/v1alpha1"
@@ -16,10 +15,6 @@ var (
 	defaultVersion                = metal3api.VersionLatest
 	defaultRamdiskDownloaderImage = defaultRegistry + "/ironic-ipa-downloader:latest"
 	defaultKeepalivedImage        = defaultRegistry + "/keepalived:latest"
-
-	// versionMultiRangeDHCP gates ExtraRanges: split DHCP_RANGE and
-	// DHCP_OPTIONS support lands in Ironic 37.0.
-	versionMultiRangeDHCP = metal3api.Version370
 )
 
 type VersionInfo struct {
@@ -110,8 +105,18 @@ func (versionInfo VersionInfo) WithIronicOverrides(ironic *metal3api.Ironic) (Ve
 // requested features. Must be called before EnsureIronic or
 // EnsureIronicNetworking.
 func CheckVersion(resources Resources, version metal3api.Version) error {
-	if dhcp := resources.Ironic.Spec.Networking.DHCP; dhcp != nil && len(dhcp.ExtraRanges) > 0 && version.Compare(versionMultiRangeDHCP) < 0 {
-		return errors.New("networking.dhcp.extraRanges requires Ironic 37.0 or newer")
+	networking := resources.Ironic.Spec.NetworkingService
+	if networking == nil || !networking.Enabled || version.Compare(metal3api.Version400) >= 0 {
+		return nil
+	}
+
+	for i, network := range networking.ProviderNetworks {
+		if network.MTU > 0 {
+			return fmt.Errorf("networkingService.providerNetworks[%d].mtu requires Ironic 40.0 or newer", i)
+		}
+		if network.Mode == metal3api.SwitchportModeHybrid {
+			return fmt.Errorf("networkingService.providerNetworks[%d].mode hybrid requires Ironic 40.0 or newer", i)
+		}
 	}
 
 	return nil

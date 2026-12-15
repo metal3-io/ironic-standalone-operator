@@ -30,9 +30,9 @@ const (
 
 var (
 	VersionLatest = Version{}
+	Version400    = Version{Major: 40, Minor: 0}
 	Version390    = Version{Major: 39, Minor: 0}
 	Version380    = Version{Major: 38, Minor: 0}
-	Version370    = Version{Major: 37, Minor: 0}
 )
 
 // SupportedVersions is a mapping of supported versions to container image tags.
@@ -42,9 +42,9 @@ var (
 // expectations.
 var SupportedVersions = map[Version]string{
 	VersionLatest: "latest",
+	Version400:    "release-40.0",
 	Version390:    "release-39.0",
 	Version380:    "release-38.0",
-	Version370:    "release-37.0",
 }
 
 // Inspection defines inspection settings.
@@ -443,7 +443,8 @@ type ProviderNetworkConfig struct {
 	// +kubebuilder:validation:Enum=idle;inspection;cleaning;rescuing;servicing;provisioning
 	Type ProviderNetworkType `json:"type"`
 
-	// Mode specifies the switch port mode for service operations
+	// Mode specifies the switch port mode for service operations.
+	// Hybrid mode requires Ironic 40.0 or newer.
 	// +kubebuilder:validation:Enum=access;trunk;hybrid
 	// +kubebuilder:default=access
 	Mode SwitchportMode `json:"mode"`
@@ -459,6 +460,7 @@ type ProviderNetworkConfig struct {
 	AllowedVLANs []string `json:"allowedVLANs,omitempty"`
 
 	// MTU defines the MTU to be applied to the switch port configuration.
+	// Requires Ironic 40.0 or newer.
 	// +kubebuilder:validation:Minimum=1280
 	// +kubebuilder:validation:Maximum=9216
 	// +optional
