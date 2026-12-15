@@ -27,8 +27,8 @@ func TestWithIronicOverrides(t *testing.T) {
 
 			Expected: VersionInfo{
 				// NOTE(dtantsur): this value will change on stable branches
-				InstalledVersion:       metal3api.VersionLatest,
-				IronicImage:            "quay.io/metal3-io/ironic:latest",
+				InstalledVersion:       metal3api.Version400,
+				IronicImage:            "quay.io/metal3-io/ironic:release-40.0",
 				KeepalivedImage:        "quay.io/metal3-io/keepalived:latest",
 				RamdiskDownloaderImage: "quay.io/metal3-io/ironic-ipa-downloader:latest",
 			},
@@ -50,10 +50,26 @@ func TestWithIronicOverrides(t *testing.T) {
 			Expected: VersionInfo{
 				AgentBranch: "stable/x.y",
 				// NOTE(dtantsur): this value will change on stable branches
-				InstalledVersion:       metal3api.VersionLatest,
+				InstalledVersion:       metal3api.Version400,
 				IronicImage:            "myorg/ironic:tag",
 				KeepalivedImage:        "myorg/keepalived:tag",
 				RamdiskDownloaderImage: "myorg/ramdisk-downloader:tag",
+			},
+		},
+		{
+			Scenario: "explicit latest",
+
+			Ironic: metal3api.Ironic{
+				Spec: metal3api.IronicSpec{
+					Version: "latest",
+				},
+			},
+
+			Expected: VersionInfo{
+				InstalledVersion:       metal3api.VersionLatest,
+				IronicImage:            "quay.io/metal3-io/ironic:latest",
+				KeepalivedImage:        "quay.io/metal3-io/keepalived:latest",
+				RamdiskDownloaderImage: "quay.io/metal3-io/ironic-ipa-downloader:latest",
 			},
 		},
 		{
