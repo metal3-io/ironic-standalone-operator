@@ -62,6 +62,64 @@ updates:
   - "ok-to-test"
 ## main branch config ends here
 
+## release-0.13 branch config starts here
+- package-ecosystem: "github-actions"
+  directory: "/" # Location of package manifests
+  schedule:
+    interval: "monthly"
+    day: "wednesday"
+    time: "06:30" # 6.30am utc
+  target-branch: release-0.13
+  ## group all action bumps into single PR
+  groups:
+    github-actions:
+      patterns: ["*"]
+  ignore:
+  # Ignore major and minor bumps for release branch
+  - dependency-name: "*"
+    update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  cooldown:
+    default-days: 3
+  commit-message:
+    prefix: ":seedling:"
+  labels:
+  - "ok-to-test"
+- package-ecosystem: "gomod"
+  directories:
+  - "/"
+  - "/api"
+  - "/test"
+  schedule:
+    interval: "weekly"
+    day: "wednesday"
+    time: "07:00" # 7am utc
+  target-branch: release-0.13
+  ## group all dependencies with a k8s.io prefix into a single PR.
+  groups:
+    kubernetes:
+      patterns: ["k8s.io/*"]
+    controller-runtime:
+      patterns: ["sigs.k8s.io/controller-runtime"]
+    sigs-yaml:
+      patterns: ["sigs.k8s.io/yaml"]
+    testify:
+      patterns: ["github.com/stretchr/testify"]
+  ignore:
+  # golang.org/x/* only releases minors no patches, so minors have to be allowed
+  - dependency-name: "golang.org/x/*"
+    update-types: ["version-update:semver-major"]
+  # Ignore major and minor bumps for release branch
+  - dependency-name: "*"
+    update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  commit-message:
+    prefix: ":seedling:"
+  cooldown:
+    default-days: 3
+  labels:
+  - "ok-to-test"
+
+## release-0.13 branch config ends here
+
 ## release-0.12 branch config starts here
 - package-ecosystem: "github-actions"
   directory: "/" # Location of package manifests

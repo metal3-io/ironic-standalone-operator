@@ -1,4 +1,4 @@
-name: Periodic Functional Tests release-0.9
+name: Periodic Functional Tests release-0.13
 
 on:
   schedule:
@@ -13,7 +13,7 @@ jobs:
     if: github.repository == 'metal3-io/ironic-standalone-operator'
     uses: $/.github/workflows/functional.yml
     with:
-      ref: release-0.9
+      ref: release-0.13
       fail-fast: false
     permissions:
       checks: write
