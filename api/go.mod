@@ -4,9 +4,9 @@ go 1.25.0
 
 require (
 	github.com/stretchr/testify v1.12.1
-	k8s.io/api v0.35.11
-	k8s.io/apimachinery v0.35.11
-	k8s.io/component-base v0.35.11
+	k8s.io/api v0.35.12
+	k8s.io/apimachinery v0.35.12
+	k8s.io/component-base v0.35.12
 )
 
 require (
