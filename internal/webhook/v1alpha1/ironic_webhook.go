@@ -43,7 +43,7 @@ type IronicCustomValidator struct{}
 // ValidateCreate implements webhook.Validator so a webhook will be registered for the type.
 func (r *IronicCustomValidator) ValidateCreate(_ context.Context, ironic *metal3api.Ironic) (admission.Warnings, error) {
 	ironiclog.Info("validate create", "name", ironic.Name)
-	return nil, validation.ValidateIronicAdmission(&ironic.Spec, nil)
+	return validation.ValidationWarnings(&ironic.Spec), validation.ValidateIronicAdmission(&ironic.Spec, nil)
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type.
@@ -51,7 +51,7 @@ func (r *IronicCustomValidator) ValidateUpdate(_ context.Context, oldIronic, iro
 	ironiclog.Info("validate update", "name", ironic.Name)
 	// Admission permits an unchanged spec, including finalizer removal for
 	// resources whose version is no longer supported.
-	return nil, validation.ValidateIronicAdmission(&ironic.Spec, &oldIronic.Spec)
+	return validation.ValidationWarnings(&ironic.Spec), validation.ValidateIronicAdmission(&ironic.Spec, &oldIronic.Spec)
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type.

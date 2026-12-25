@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/go-logr/logr"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -37,6 +38,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	metal3api "github.com/metal3-io/ironic-standalone-operator/api/v1alpha1"
 	"github.com/metal3-io/ironic-standalone-operator/pkg/ironic"
@@ -63,7 +65,13 @@ const (
 	eventReasonIronicNotReady    = "IronicNotReady"
 	eventReasonInvalidLinkedRes  = "InvalidLinkedResource"
 	eventReasonAPISecretCreated  = "APISecretCreated"
+	eventReasonCertificateNew    = "CertificateGenerated"
+	eventReasonCertificateRenew  = "CertificateRenewed"
+	eventReasonCAReplaced        = "CAReplaced"
+	eventReasonCertificateError  = "CertificateError"
 	eventActionReconciling       = "Reconciling"
+
+	certificateCheckInterval = time.Hour
 )
 
 //+kubebuilder:rbac:groups=ironic.metal3.io,resources=ironics,verbs=get;list;watch;create;update;patch;delete
@@ -110,7 +118,15 @@ func (r *IronicReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	logger.Info("object has been fully reconciled")
-	return ctrl.Result{}, nil
+	return certificateCheckResult(ironicConf), nil
+}
+
+// certificateCheckResult requeues a managed certificate hourly, so it is renewed in time.
+func certificateCheckResult(ironicConf *metal3api.Ironic) ctrl.Result {
+	if !ironic.IsCertificateManaged(ironicConf) {
+		return ctrl.Result{}
+	}
+	return ctrl.Result{RequeueAfter: certificateCheckInterval}
 }
 
 func (r *IronicReconciler) setNotReady(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, reason, message string) error {
@@ -183,12 +199,13 @@ func (r *IronicReconciler) handleIronic(cctx ironic.ControllerContext, ironicCon
 		return requeue, err
 	}
 
-	var tlsSecret *corev1.Secret
-	if tlsSecretName := ironicConf.Spec.TLS.CertificateName; tlsSecretName != "" {
-		tlsSecret, requeue, err = r.getAndUpdateSecret(cctx, ironicConf, tlsSecretName)
-		if requeue || err != nil {
-			return requeue, err
-		}
+	for _, warning := range ironic.ValidationWarnings(&ironicConf.Spec) {
+		cctx.Logger.Info("WARNING: " + warning)
+	}
+
+	tlsSecret, requeue, err := r.ensureTLSSecret(cctx, ironicConf)
+	if requeue || err != nil {
+		return requeue, err
 	}
 
 	var bmcCASecret *corev1.Secret
@@ -250,6 +267,16 @@ func (r *IronicReconciler) handleIronic(cctx ironic.ControllerContext, ironicCon
 	if versionErr := ironic.CheckVersion(resources, cctx.VersionInfo.InstalledVersion); versionErr != nil {
 		_ = r.setNotReady(cctx, ironicConf, metal3api.IronicReasonFailed, versionErr.Error())
 		r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonVersionError, "%v", versionErr)
+		return false, nil
+	}
+
+	mountedSecrets, err := r.mountedSecrets(cctx, ironicConf, resources)
+	if err != nil {
+		return true, err
+	}
+	if err = ironic.CheckGeneratedCAUse(mountedSecrets...); err != nil {
+		_ = r.setNotReady(cctx, ironicConf, metal3api.IronicReasonFailed, err.Error())
+		r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonInvalidLinkedRes, "%v", err)
 		return false, nil
 	}
 
@@ -400,6 +427,188 @@ func (r *IronicReconciler) ensureAPISecret(cctx ironic.ControllerContext, ironic
 	}
 
 	return apiSecret, requeue, err
+}
+
+func (r *IronicReconciler) ensureTLSSecret(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic) (tlsSecret *corev1.Secret, requeue bool, err error) {
+	tlsConf := &ironicConf.Spec.TLS
+	if ironic.ShouldGenerateCertificate(tlsConf) {
+		tlsSecret, err = r.ensureGeneratedCertificate(cctx, ironicConf)
+		if err != nil {
+			return nil, true, err
+		}
+
+		cctx.Logger.Info("updating Ironic to use the generated certificate", "Secret", tlsSecret.Name)
+		tlsConf.CertificateName = tlsSecret.Name
+		err = cctx.Client.Update(cctx.Context, ironicConf)
+		if err != nil {
+			return nil, true, fmt.Errorf("cannot update Ironic to use the generated certificate: %w", err)
+		}
+		return tlsSecret, true, nil
+	}
+
+	if tlsConf.CertificateName == "" {
+		return nil, false, nil
+	}
+
+	if ironic.IsCertificateManaged(ironicConf) {
+		var generated bool
+		generated, err = r.hasGeneratedCertificate(cctx, ironicConf)
+		if err != nil {
+			return nil, true, err
+		}
+		if generated {
+			tlsSecret, err = r.ensureGeneratedCertificate(cctx, ironicConf)
+			return tlsSecret, err != nil, err
+		}
+	}
+
+	return r.getAndUpdateSecret(cctx, ironicConf, tlsConf.CertificateName)
+}
+
+func (r *IronicReconciler) readSecret(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, name string) (*corev1.Secret, error) {
+	secret := &corev1.Secret{}
+	err := r.APIReader.Get(cctx.Context, types.NamespacedName{Namespace: ironicConf.Namespace, Name: name}, secret)
+	if k8serrors.IsNotFound(err) {
+		return nil, nil //nolint:nilnil // a missing secret is not an error here
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot load secret %s/%s: %w", ironicConf.Namespace, name, err)
+	}
+	return secret, nil
+}
+
+// mountedSecrets returns the secrets that Ironic workloads mount, including the database ones.
+func (r *IronicReconciler) mountedSecrets(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, resources ironic.Resources) ([]*corev1.Secret, error) {
+	secrets := []*corev1.Secret{
+		resources.APISecret, resources.TLSSecret, resources.BMCCASecret, resources.TrustedCASecret,
+		resources.SwitchConfigSecret, resources.SwitchCredentialsSecret,
+	}
+	if db := ironicConf.Spec.Database; db != nil {
+		for _, name := range []string{db.CredentialsName, db.TLSCertificateName} {
+			if name == "" {
+				continue
+			}
+			secret, err := r.readSecret(cctx, ironicConf, name)
+			if err != nil {
+				return nil, err
+			}
+			secrets = append(secrets, secret)
+		}
+	}
+	return secrets, nil
+}
+
+func (r *IronicReconciler) notGeneratedError(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, name string) error {
+	err := fmt.Errorf("secret %s/%s already exists and was not generated for this Ironic", ironicConf.Namespace, name)
+	_ = r.setNotReady(cctx, ironicConf, metal3api.IronicReasonFailed, err.Error())
+	r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonInvalidLinkedRes, "%v", err)
+	return err
+}
+
+func (r *IronicReconciler) getGeneratedSecret(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, name string) (*corev1.Secret, error) {
+	secret, err := r.readSecret(cctx, ironicConf, name)
+	if err != nil || secret == nil {
+		return nil, err
+	}
+	if !ironic.IsGeneratedSecret(secret, ironicConf) {
+		return nil, r.notGeneratedError(cctx, ironicConf, name)
+	}
+	return secret, nil
+}
+
+func (r *IronicReconciler) hasGeneratedCertificate(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic) (bool, error) {
+	name := ironic.GeneratedTLSSecretName(ironicConf)
+	secret, err := r.readSecret(cctx, ironicConf, name)
+	if err != nil {
+		return false, err
+	}
+	if secret == nil {
+		// The CA proves that a deleted server certificate was generated.
+		name = ironic.GeneratedCASecretName(ironicConf)
+		if secret, err = r.readSecret(cctx, ironicConf, name); err != nil {
+			return false, err
+		}
+		if secret == nil {
+			// Both are gone: regenerate, generation is still requested.
+			return true, nil
+		}
+	}
+	if secret.Labels[ironic.LabelGeneratedCertificate] == "" {
+		return false, nil
+	}
+	if !ironic.IsGeneratedSecret(secret, ironicConf) {
+		return false, r.notGeneratedError(cctx, ironicConf, name)
+	}
+	return true, nil
+}
+
+func (r *IronicReconciler) ensureGeneratedCertificate(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic) (*corev1.Secret, error) {
+	if err := ironic.CheckCertificateGeneration(&ironicConf.Spec); err != nil {
+		_ = r.setNotReady(cctx, ironicConf, metal3api.IronicReasonFailed, err.Error())
+		r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonCertificateError, "%v", err)
+		return nil, err
+	}
+
+	caName := ironic.GeneratedCASecretName(ironicConf)
+	caSecret, err := r.getGeneratedSecret(cctx, ironicConf, caName)
+	if err != nil {
+		return nil, err
+	}
+	tlsName := ironic.GeneratedTLSSecretName(ironicConf)
+	tlsSecret, err := r.getGeneratedSecret(cctx, ironicConf, tlsName)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	caMissing := caSecret == nil
+	caSecret, err = r.saveGeneratedSecret(cctx, ironicConf, caSecret, caName, corev1.SecretTypeOpaque,
+		corev1.EventTypeWarning, eventReasonCAReplaced,
+		func(secret *corev1.Secret) (string, error) { return ironic.UpdateCASecret(secret, ironicConf, now) })
+	if err != nil {
+		return nil, err
+	}
+	if caMissing && (tlsSecret != nil || ironicConf.Spec.TLS.CertificateName == tlsName) {
+		r.recordEventf(ironicConf, corev1.EventTypeWarning, eventReasonCAReplaced, "Created a new CA in secret %s, clients must trust the new ca.crt", caName)
+	}
+
+	dnsNames, ips := ironic.CertificateSANs(ironicConf, cctx.Domain)
+	return r.saveGeneratedSecret(cctx, ironicConf, tlsSecret, tlsName, corev1.SecretTypeTLS,
+		corev1.EventTypeNormal, eventReasonCertificateRenew,
+		func(secret *corev1.Secret) (string, error) {
+			return ironic.UpdateServerCertificate(secret, caSecret, dnsNames, ips, now)
+		})
+}
+
+func (r *IronicReconciler) saveGeneratedSecret(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic, secret *corev1.Secret, name string, secretType corev1.SecretType, updateEventType, updateEventReason string, update func(*corev1.Secret) (string, error)) (*corev1.Secret, error) {
+	isNew := secret == nil
+	if isNew {
+		secret = ironic.NewGeneratedSecret(ironicConf, name, secretType)
+		if err := controllerutil.SetOwnerReference(ironicConf, secret, cctx.Scheme); err != nil {
+			return nil, err
+		}
+	}
+
+	reason, err := update(secret)
+	if err != nil || reason == "" {
+		return secret, err
+	}
+
+	if isNew {
+		cctx.Logger.Info("creating a generated certificate", "Secret", name)
+		if err = cctx.Client.Create(cctx.Context, secret); err != nil {
+			return nil, fmt.Errorf("cannot create secret %s/%s: %w", secret.Namespace, name, err)
+		}
+		r.recordEventf(ironicConf, corev1.EventTypeNormal, eventReasonCertificateNew, "Generated secret %s", name)
+		return secret, nil
+	}
+
+	cctx.Logger.Info("updating a generated certificate", "Secret", name, "Reason", reason)
+	if err = cctx.Client.Update(cctx.Context, secret); err != nil {
+		return nil, fmt.Errorf("cannot update secret %s/%s: %w", secret.Namespace, name, err)
+	}
+	r.recordEventf(ironicConf, updateEventType, updateEventReason, "Updated secret %s: %s", name, reason)
+	return secret, nil
 }
 
 func (r *IronicReconciler) cleanUp(cctx ironic.ControllerContext, ironicConf *metal3api.Ironic) (bool, error) {
